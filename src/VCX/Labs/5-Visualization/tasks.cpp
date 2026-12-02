@@ -12,91 +12,68 @@
 using VCX::Labs::Common::ImageRGB;
 namespace VCX::Labs::Visualization {
 
-    namespace {
-        constexpr int kNumAxes = 7;
+    static constexpr int kNumAxes = 7;
 
-        constexpr std::array<char const *, kNumAxes> kAxisNames = {
-            "cylinders",
-            "displacement",
-            "weight",
-            "horsepower",
-            "acceleration (0-60 mph)",
-            "mileage",
-            "year",
-        };
+    static constexpr std::array<char const *, kNumAxes> kAxisNames = {
+        "cylinders",
+        "displacement",
+        "weight",
+        "horsepower",
+        "acceleration (0-60 mph)",
+        "mileage",
+        "year",
+    };
 
-        float GetCarDim(Car const & car, int dim) {
-            switch (dim) {
-                case 0: return static_cast<float>(car.cylinders);
-                case 1: return car.displacement;
-                case 2: return car.weight;
-                case 3: return car.horsepower;
-                case 4: return car.acceleration;
-                case 5: return car.mileage;
-                case 6: return static_cast<float>(car.year);
-                default: return 0.f;
-            }
+    static float GetCarDim(Car const & car, int dim) {
+        switch (dim) {
+            case 0: return static_cast<float>(car.cylinders);
+            case 1: return car.displacement;
+            case 2: return car.weight;
+            case 3: return car.horsepower;
+            case 4: return car.acceleration;
+            case 5: return car.mileage;
+            case 6: return static_cast<float>(car.year);
+            default: return 0.f;
         }
+    }
 
-        std::string FormatVal(float v, int dim) {
-            std::ostringstream oss;
-            if (dim == 0 || dim == 2 || dim == 6) {
-                oss << static_cast<int>(std::round(v));
-            } else if (std::abs(v - std::round(v)) < 0.05f) {
-                oss << static_cast<int>(std::round(v));
-            } else {
-                oss << std::fixed << std::setprecision(1) << v;
-            }
-            return oss.str();
-        }
+    static std::string FormatVal(float v, int dim) {
+        if (dim == 0 || dim == 2 || dim == 6 || std::abs(v - std::round(v)) < 0.05f)
+            return std::to_string(static_cast<int>(std::round(v)));
+        std::ostringstream oss;
+        oss << std::fixed << std::setprecision(1) << v;
+        return oss.str();
+    }
 
-        glm::vec3 ColorGradient(float t) {
-            t = std::clamp(t, 0.f, 1.f);
-            // Steel-blue (low) -> dusty-mauve (mid) -> crimson-red (high), matching Protovis cars style
-            glm::vec3 const cLow(0.24f, 0.39f, 0.62f);
-            glm::vec3 const cMid(0.50f, 0.35f, 0.48f);
-            glm::vec3 const cHigh(0.69f, 0.14f, 0.21f);
-            if (t < 0.5f) {
-                return glm::mix(cLow, cMid, t * 2.f);
-            }
-            return glm::mix(cMid, cHigh, (t - 0.5f) * 2.f);
-        }
-    } // namespace
+    static glm::vec3 ColorGradient(float t) {
+        t = std::clamp(t, 0.f, 1.f);
+        glm::vec3 const cLow(0.24f, 0.39f, 0.62f);
+        glm::vec3 const cMid(0.50f, 0.35f, 0.48f);
+        glm::vec3 const cHigh(0.69f, 0.14f, 0.21f);
+        return t < 0.5f ? glm::mix(cLow, cMid, t * 2.f) : glm::mix(cMid, cHigh, (t - 0.5f) * 2.f);
+    }
 
     struct CoordinateStates {
-        struct AxisRange {
-            float rawMin = 0.f;
-            float rawMax = 1.f;
-            float dispMin = 0.f;
-            float dispMax = 1.f;
-        };
-
         struct Brush {
             bool  active = false;
-            float lo     = 0.f; // normalized [0, 1], 0 = bottom (dispMin), 1 = top (dispMax)
+            float lo     = 0.f;
             float hi     = 1.f;
         };
 
-        enum class DragMode {
-            None,
-            CreateBrush,
-            MoveBrush,
-            ResizeTop,
-            ResizeBottom,
-            ReorderAxis,
-        };
+        enum class DragMode { None, CreateBrush, MoveBrush, ResizeTop, ResizeBottom, ReorderAxis };
 
         static constexpr float kXLeft    = 0.072f;
         static constexpr float kXRight   = 0.928f;
-        static constexpr float kYTop     = 0.102f;
-        static constexpr float kYBottom  = 0.896f;
+        static constexpr float kYTop     = 0.105f;
+        static constexpr float kYBottom  = 0.905f;
         static constexpr float kBarHalfW = 0.0085f;
 
         std::vector<Car>             cars;
-        std::array<AxisRange, kNumAxes> ranges {};
+        std::array<float, kNumAxes>  dispMin {};
+        std::array<float, kNumAxes>  dispMax {};
         std::array<int, kNumAxes>    axisOrder { 0, 1, 2, 3, 4, 5, 6 };
         std::array<Brush, kNumAxes>  brushes {};
-        int                          colorDim      = 5; // default: mileage
+        int                          colorDim      = 5;
         DragMode                     dragMode      = DragMode::None;
         int                          dragSlot      = -1;
         glm::vec2                    lastDragStart = glm::vec2(-1.f);
@@ -104,18 +81,7 @@ namespace VCX::Labs::Visualization {
         float                        dragInitLo    = 0.f;
         float                        dragInitHi    = 1.f;
 
-        explicit CoordinateStates(std::vector<Car> const & data) {
-            ResetData(data);
-        }
-
-        void ResetData(std::vector<Car> const & data) {
-            cars = data;
-            if (cars.empty()) {
-                for (int d = 0; d < kNumAxes; ++d) {
-                    ranges[d] = { 0.f, 1.f, 0.f, 1.f };
-                }
-                return;
-            }
+        explicit CoordinateStates(std::vector<Car> const & data) : cars(data) {
             for (int d = 0; d < kNumAxes; ++d) {
                 float rmin = GetCarDim(cars[0], d);
                 float rmax = rmin;
@@ -124,26 +90,18 @@ namespace VCX::Labs::Visualization {
                     rmin = std::min(rmin, v);
                     rmax = std::max(rmax, v);
                 }
-                float span = rmax - rmin;
-                float pad  = (span > 1e-5f) ? (0.1f * span) : 1.f;
-                ranges[d].rawMin  = rmin;
-                ranges[d].rawMax  = rmax;
-                ranges[d].dispMin = std::floor(rmin - pad);
-                ranges[d].dispMax = std::ceil(rmax + pad);
-                if (ranges[d].dispMax <= ranges[d].dispMin) {
-                    ranges[d].dispMax = ranges[d].dispMin + 1.f;
-                }
+                float pad = 0.1f * (rmax - rmin);
+                dispMin[d] = std::floor(rmin - pad);
+                dispMax[d] = std::ceil(rmax + pad);
             }
         }
 
         float AxisX(int slot) const {
-            float t = static_cast<float>(slot) / static_cast<float>(kNumAxes - 1);
-            return kXLeft + t * (kXRight - kXLeft);
+            return kXLeft + (static_cast<float>(slot) / static_cast<float>(kNumAxes - 1)) * (kXRight - kXLeft);
         }
 
         float ValueToNorm(float val, int dim) const {
-            auto const & r = ranges[dim];
-            return std::clamp((val - r.dispMin) / (r.dispMax - r.dispMin), 0.f, 1.f);
+            return std::clamp((val - dispMin[dim]) / (dispMax[dim] - dispMin[dim]), 0.f, 1.f);
         }
 
         float NormToY(float norm) const {
@@ -178,26 +136,14 @@ namespace VCX::Labs::Visualization {
         }
 
         void UpdateCursor(glm::vec2 pos) const {
-            if (! ImGui::GetCurrentContext()) return;
-            if (dragMode == DragMode::MoveBrush || dragMode == DragMode::ResizeTop ||
-                dragMode == DragMode::ResizeBottom || dragMode == DragMode::CreateBrush) {
-                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                return;
-            }
-            if (dragMode == DragMode::ReorderAxis) {
+            if (dragMode == DragMode::ReorderAxis)
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                return;
-            }
-            int barSlot = HitAxisBar(pos);
-            if (barSlot >= 0) {
+            else if (dragMode != DragMode::None || HitAxisBar(pos) >= 0)
                 ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-                return;
-            }
-            if (HitAxisTitle(pos) >= 0) {
+            else if (HitAxisTitle(pos) >= 0)
                 ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-                return;
-            }
-            ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
+            else
+                ImGui::SetMouseCursor(ImGuiMouseCursor_Arrow);
         }
 
         bool Update(InteractProxy const & proxy) {
@@ -205,13 +151,10 @@ namespace VCX::Labs::Visualization {
             glm::vec2 const pos   = proxy.MousePos();
             glm::vec2 const delta = proxy.MouseDeltaPos();
 
-            if (proxy.IsHovering()) {
-                UpdateCursor(pos);
-            }
-
-            // Left click: switch color dimension (or clear brush if clicking an already-selected brushed axis)
             if (proxy.IsClicking(true)) {
-                dragMode = DragMode::None;
+                dragMode      = DragMode::None;
+                dragSlot      = -1;
+                lastDragStart = glm::vec2(-1.f);
                 int slot = HitAxisBar(pos);
                 if (slot < 0) slot = HitAxisTitle(pos);
                 if (slot >= 0) {
@@ -224,47 +167,36 @@ namespace VCX::Labs::Visualization {
                         changed             = true;
                     }
                 }
-                return changed;
-            }
-
-            // Right click: clear targeted brush if active, otherwise clear all active brushes
-            if (proxy.IsClicking(false)) {
-                dragMode = DragMode::None;
+            } else if (proxy.IsClicking(false)) {
+                dragMode      = DragMode::None;
+                dragSlot      = -1;
+                lastDragStart = glm::vec2(-1.f);
                 int slot = HitAxisBar(pos, kBarHalfW * 2.2f);
                 if (slot >= 0 && brushes[axisOrder[slot]].active) {
                     brushes[axisOrder[slot]].active = false;
                     changed                         = true;
                 } else {
-                    for (int d = 0; d < kNumAxes; ++d) {
-                        if (brushes[d].active) {
-                            brushes[d].active = false;
-                            changed           = true;
+                    for (auto & b : brushes) {
+                        if (b.active) {
+                            b.active = false;
+                            changed  = true;
                         }
                     }
                 }
-                return changed;
-            }
-
-            // Left drag: create/resize/move brush on axis bars, or reorder axes by dragging titles
-            if (proxy.IsDragging(true)) {
+            } else if (proxy.IsDragging(true)) {
                 glm::vec2 const start = proxy.DraggingStartPoint(true);
                 if (start != lastDragStart) {
                     lastDragStart = start;
                     dragMode      = DragMode::None;
-                    dragSlot      = -1;
-
-                    int barSlot = HitAxisBar(start, kBarHalfW * 2.0f);
-                    if (barSlot >= 0) {
-                        dragSlot    = barSlot;
-                        int   dim   = axisOrder[barSlot];
+                    dragSlot      = HitAxisBar(start, kBarHalfW * 2.0f);
+                    if (dragSlot >= 0) {
+                        auto & b     = brushes[axisOrder[dragSlot]];
                         float tStart = YToNorm(start.y);
-                        auto & b    = brushes[dim];
-                        constexpr float kEdgeTol = 0.018f;
-                        if (b.active && std::abs(tStart - b.hi) <= kEdgeTol) {
+                        if (b.active && std::abs(tStart - b.hi) <= 0.018f) {
                             dragMode   = DragMode::ResizeTop;
                             dragInitLo = b.lo;
                             dragInitHi = b.hi;
-                        } else if (b.active && std::abs(tStart - b.lo) <= kEdgeTol) {
+                        } else if (b.active && std::abs(tStart - b.lo) <= 0.018f) {
                             dragMode   = DragMode::ResizeBottom;
                             dragInitLo = b.lo;
                             dragInitHi = b.hi;
@@ -276,53 +208,44 @@ namespace VCX::Labs::Visualization {
                         } else {
                             dragMode    = DragMode::CreateBrush;
                             dragAnchorT = tStart;
-                            b.active    = true;
-                            b.lo        = tStart;
-                            b.hi        = tStart;
+                            b           = { true, tStart, tStart };
                             changed     = true;
                         }
-                    } else {
-                        int titleSlot = HitAxisTitle(start);
-                        if (titleSlot >= 0) {
-                            dragMode = DragMode::ReorderAxis;
-                            dragSlot = titleSlot;
-                        }
+                    } else if ((dragSlot = HitAxisTitle(start)) >= 0) {
+                        dragMode = DragMode::ReorderAxis;
                     }
                 }
 
                 if (dragMode != DragMode::None && dragSlot >= 0) {
-                    int dim = axisOrder[dragSlot];
-                    auto & b = brushes[dim];
+                    auto & b   = brushes[axisOrder[dragSlot]];
                     float tCur = YToNorm(pos.y);
-
                     if (dragMode == DragMode::CreateBrush) {
                         float newLo = std::min(dragAnchorT, tCur);
                         float newHi = std::max(dragAnchorT, tCur);
                         if (newLo != b.lo || newHi != b.hi) {
-                            b.lo    = newLo;
-                            b.hi    = newHi;
+                            b.lo = newLo;
+                            b.hi = newHi;
                             changed = true;
                         }
                     } else if (dragMode == DragMode::ResizeTop) {
                         float newHi = std::max(tCur, dragInitLo + 0.005f);
                         if (newHi != b.hi) {
-                            b.hi    = newHi;
+                            b.hi = newHi;
                             changed = true;
                         }
                     } else if (dragMode == DragMode::ResizeBottom) {
                         float newLo = std::min(tCur, dragInitHi - 0.005f);
                         if (newLo != b.lo) {
-                            b.lo    = newLo;
+                            b.lo = newLo;
                             changed = true;
                         }
                     } else if (dragMode == DragMode::MoveBrush) {
-                        float span = dragInitHi - dragInitLo;
-                        float shift = tCur - dragAnchorT;
-                        float newLo = std::clamp(dragInitLo + shift, 0.f, 1.f - span);
+                        float span  = dragInitHi - dragInitLo;
+                        float newLo = std::clamp(dragInitLo + tCur - dragAnchorT, 0.f, 1.f - span);
                         float newHi = newLo + span;
                         if (newLo != b.lo || newHi != b.hi) {
-                            b.lo    = newLo;
-                            b.hi    = newHi;
+                            b.lo = newLo;
+                            b.hi = newHi;
                             changed = true;
                         }
                     } else if (dragMode == DragMode::ReorderAxis) {
@@ -340,21 +263,19 @@ namespace VCX::Labs::Visualization {
                     }
                 }
             } else if (dragMode != DragMode::None && (delta.x != 0.f || delta.y != 0.f)) {
-                // Mouse moved without left button held -> previous drag finished
-                if (dragSlot >= 0 && (dragMode == DragMode::CreateBrush)) {
-                    int dim = axisOrder[dragSlot];
-                    if (brushes[dim].hi - brushes[dim].lo < 0.004f) {
-                        brushes[dim].active = false;
-                        changed             = true;
+                if (dragMode == DragMode::CreateBrush && dragSlot >= 0) {
+                    auto & b = brushes[axisOrder[dragSlot]];
+                    if (b.hi - b.lo < 0.004f) {
+                        b.active = false;
+                        changed  = true;
                     }
                 }
-                dragMode = DragMode::None;
-                dragSlot = -1;
+                dragMode      = DragMode::None;
+                dragSlot      = -1;
+                lastDragStart = glm::vec2(-1.f);
             }
 
-            if (proxy.IsHovering()) {
-                UpdateCursor(pos);
-            }
+            if (proxy.IsHovering()) UpdateCursor(pos);
             return changed;
         }
 
@@ -368,26 +289,16 @@ namespace VCX::Labs::Visualization {
         }
 
         void Paint(Common::ImageRGB & canvas) const {
-            SetBackGround(canvas, glm::vec4(1.f, 1.f, 1.f, 1.f));
-            if (cars.empty()) return;
+            SetBackGround(canvas, glm::vec4(1.f));
 
             std::vector<bool> selected(cars.size(), true);
             int               selectedCount = 0;
-            bool              hasBrush      = false;
-            for (int d = 0; d < kNumAxes; ++d) {
-                if (brushes[d].active) {
-                    hasBrush = true;
-                    break;
-                }
-            }
-
+            bool              hasBrush      = std::any_of(brushes.begin(), brushes.end(), [](Brush const & b) { return b.active; });
             for (std::size_t i = 0; i < cars.size(); ++i) {
-                bool ok = ! hasBrush || IsSelected(cars[i]);
-                selected[i] = ok;
-                if (ok) ++selectedCount;
+                selected[i] = ! hasBrush || IsSelected(cars[i]);
+                if (selected[i]) ++selectedCount;
             }
 
-            // Precompute axis x positions and per-car normalized y positions
             std::array<float, kNumAxes> axisX {};
             for (int s = 0; s < kNumAxes; ++s) axisX[s] = AxisX(s);
 
@@ -401,29 +312,24 @@ namespace VCX::Labs::Visualization {
                 }
             };
 
-            // Pass 1: unselected background lines
             if (hasBrush) {
-                glm::vec4 const bgLineColor(0.78f, 0.80f, 0.84f, 0.24f);
                 for (std::size_t i = 0; i < cars.size(); ++i) {
-                    if (! selected[i]) drawPolyline(cars[i], bgLineColor, 0.85f);
+                    if (! selected[i]) drawPolyline(cars[i], glm::vec4(0.78f, 0.80f, 0.84f, 0.24f), 0.85f);
                 }
             }
 
-            // Pass 2: selected foreground lines colored by colorDim
-            float const fgAlpha = (selectedCount < 80) ? 0.82f : ((selectedCount < 200) ? 0.68f : 0.56f);
-            float const fgWidth = (selectedCount < 80) ? 1.35f : 1.05f;
+            float const fgAlpha = selectedCount < 80 ? 0.82f : (selectedCount < 200 ? 0.68f : 0.56f);
+            float const fgWidth = selectedCount < 80 ? 1.35f : 1.05f;
             for (std::size_t i = 0; i < cars.size(); ++i) {
                 if (! selected[i]) continue;
-                float     t = ValueToNorm(GetCarDim(cars[i], colorDim), colorDim);
-                glm::vec3 c = ColorGradient(t);
+                glm::vec3 c = ColorGradient(ValueToNorm(GetCarDim(cars[i], colorDim), colorDim));
                 drawPolyline(cars[i], glm::vec4(c, fgAlpha), fgWidth);
             }
 
-            // Pass 3: axis bars, center spines, brushes, titles, and bounds
             for (int s = 0; s < kNumAxes; ++s) {
-                int   dim  = axisOrder[s];
-                float x    = axisX[s];
-                bool  isColor = (dim == colorDim);
+                int   dim     = axisOrder[s];
+                float x       = axisX[s];
+                bool  isColor = dim == colorDim;
 
                 glm::vec4 const barFill = isColor
                     ? glm::vec4(0.60f, 0.43f, 0.49f, 0.72f)
@@ -431,7 +337,6 @@ namespace VCX::Labs::Visualization {
                 DrawFilledRect(canvas, barFill, glm::vec2(x - kBarHalfW, kYTop), glm::vec2(2.f * kBarHalfW, kYBottom - kYTop));
                 DrawLine(canvas, glm::vec4(0.32f, 0.34f, 0.38f, 0.90f), glm::vec2(x, kYTop), glm::vec2(x, kYBottom), 1.0f);
 
-                // Brush overlay on axis
                 if (brushes[dim].active) {
                     float yHi = NormToY(brushes[dim].hi);
                     float yLo = NormToY(brushes[dim].lo);
@@ -439,36 +344,24 @@ namespace VCX::Labs::Visualization {
                     DrawFilledRect(canvas, glm::vec4(0.20f, 0.42f, 0.68f, 0.38f), glm::vec2(x - kBarHalfW * 1.15f, yHi), glm::vec2(2.3f * kBarHalfW, h));
                     DrawRect(canvas, glm::vec4(0.14f, 0.32f, 0.56f, 0.92f), glm::vec2(x - kBarHalfW * 1.15f, yHi), glm::vec2(2.3f * kBarHalfW, h), 1.2f);
 
-                    float vHi = ranges[dim].dispMin + brushes[dim].hi * (ranges[dim].dispMax - ranges[dim].dispMin);
-                    float vLo = ranges[dim].dispMin + brushes[dim].lo * (ranges[dim].dispMax - ranges[dim].dispMin);
+                    float vHi = dispMin[dim] + brushes[dim].hi * (dispMax[dim] - dispMin[dim]);
+                    float vLo = dispMin[dim] + brushes[dim].lo * (dispMax[dim] - dispMin[dim]);
                     PrintText(canvas, glm::vec4(0.12f, 0.25f, 0.45f, 1.f), glm::vec2(x, std::max(kYTop + 0.012f, yHi - 0.014f)), 0.014f, FormatVal(vHi, dim));
                     PrintText(canvas, glm::vec4(0.12f, 0.25f, 0.45f, 1.f), glm::vec2(x, std::min(kYBottom - 0.012f, yLo + 0.014f)), 0.014f, FormatVal(vLo, dim));
                 }
 
-                // Axis title and bounds
                 glm::vec4 const titleColor = isColor
                     ? glm::vec4(0.55f, 0.14f, 0.22f, 1.f)
                     : glm::vec4(0.15f, 0.16f, 0.18f, 1.f);
-                PrintText(canvas, titleColor, glm::vec2(x, 0.044f), 0.0145f, kAxisNames[dim]);
-                PrintText(canvas, glm::vec4(0.22f, 0.24f, 0.27f, 1.f), glm::vec2(x, 0.076f), 0.0145f, FormatVal(ranges[dim].dispMax, dim));
-                PrintText(canvas, glm::vec4(0.22f, 0.24f, 0.27f, 1.f), glm::vec2(x, 0.922f), 0.0145f, FormatVal(ranges[dim].dispMin, dim));
+                PrintText(canvas, titleColor, glm::vec2(x, 0.045f), 0.0145f, kAxisNames[dim]);
+                PrintText(canvas, glm::vec4(0.22f, 0.24f, 0.27f, 1.f), glm::vec2(x, 0.078f), 0.0145f, FormatVal(dispMax[dim], dim));
+                PrintText(canvas, glm::vec4(0.22f, 0.24f, 0.27f, 1.f), glm::vec2(x, 0.935f), 0.0145f, FormatVal(dispMin[dim], dim));
             }
-
-            // Status / interaction hint footer
-            std::ostringstream status;
-            status << "Selected: " << selectedCount << " / " << cars.size()
-                   << "   |   Color axis: " << kAxisNames[colorDim]
-                   << "   |   L-click axis: color   |   L-drag bar: brush   |   L-drag title: reorder   |   R-click: clear";
-            PrintText(canvas, glm::vec4(0.32f, 0.34f, 0.38f, 1.f), glm::vec2(0.5f, 0.966f), 0.0135f, status.str());
         }
     };
 
     bool PaintParallelCoordinates(Common::ImageRGB & input, InteractProxy const & proxy, std::vector<Car> const & data, bool force) {
         static CoordinateStates states(data);
-        if (states.cars.size() != data.size()) {
-            states.ResetData(data);
-            force = true;
-        }
         bool const changed = states.Update(proxy);
         if (! force && ! changed) return false;
         states.Paint(input);
@@ -476,101 +369,42 @@ namespace VCX::Labs::Visualization {
     }
 
     void LIC(ImageRGB & output, Common::ImageRGB const & noise, VectorField2D const & field, int const & step) {
-        std::size_t const w = noise.GetSizeX();
-        std::size_t const h = noise.GetSizeY();
-        if (w == 0 || h == 0) return;
-
-        if (output.GetSizeX() != w || output.GetSizeY() != h) {
-            output = ImageRGB(w, h);
-        }
-
-        if (step <= 0) {
-            for (std::size_t y = 0; y < h; ++y) {
-                for (std::size_t x = 0; x < w; ++x) {
-                    output.At(x, y) = static_cast<glm::vec3>(noise.At(x, y));
-                }
-            }
-            return;
-        }
-
-        // Pre-decode noise image into flat float RGB array
-        std::vector<glm::vec3> noiseBuf(w * h);
-        for (std::size_t y = 0; y < h; ++y) {
-            for (std::size_t x = 0; x < w; ++x) {
-                noiseBuf[y * w + x] = static_cast<glm::vec3>(noise.At(x, y));
-            }
-        }
-
-        // Precompute Hann-like smooth convolution weights for k = 0..step
-        std::vector<float> kernel(static_cast<std::size_t>(step) + 1);
+        int const w = static_cast<int>(noise.GetSizeX());
+        int const h = static_cast<int>(noise.GetSizeY());
+        std::vector<float> kernel(static_cast<std::size_t>(std::max(step, 0)) + 1);
         for (int k = 0; k <= step; ++k) {
-            float const c = std::cos(0.5f * std::numbers::pi_v<float> * static_cast<float>(k) / static_cast<float>(step + 1));
+            float c = std::cos(.5f * std::numbers::pi_v<float> * static_cast<float>(k) / static_cast<float>(step + 1));
             kernel[static_cast<std::size_t>(k)] = c * c;
         }
-
-        int const iw = static_cast<int>(w);
-        int const ih = static_cast<int>(h);
-
-        for (int j = 0; j < ih; ++j) {
-            for (int i = 0; i < iw; ++i) {
-                glm::vec3 acc(0.f);
-                float     weightSum = 0.f;
-
+        for (int j = 0; j < h; ++j) {
+            for (int i = 0; i < w; ++i) {
+                glm::vec3 sum       = static_cast<glm::vec3>(noise.At(static_cast<std::size_t>(i), static_cast<std::size_t>(j)));
+                float     weightSum = 1.f;
                 for (float dir : { 1.f, -1.f }) {
-                    float x      = static_cast<float>(i) + 0.5f;
-                    float y      = static_cast<float>(j) + 0.5f;
-                    int   cx     = i;
-                    int   cy     = j;
-                    int   prevCx = -1;
-                    int   prevCy = -1;
-
-                    for (int k = 0; k <= step; ++k) {
-                        glm::vec2 const v   = field.At(static_cast<std::uint32_t>(cx), static_cast<std::uint32_t>(cy)) * dir;
-                        float const     len = std::hypot(v.x, v.y);
+                    float x = static_cast<float>(i) + .5f;
+                    float y = static_cast<float>(j) + .5f;
+                    for (int k = 1; k <= step; ++k) {
+                        auto cx = static_cast<std::uint32_t>(std::floor(x));
+                        auto cy = static_cast<std::uint32_t>(std::floor(y));
+                        glm::vec2 v = field.At(cx, cy) * dir;
+                        float len = glm::length(v);
                         if (len < 1e-6f) break;
-
-                        float const ux = v.x / len;
-                        float const uy = v.y / len;
-
-                        float tx = 1e30f;
-                        if (ux > 1e-6f)       tx = (static_cast<float>(cx + 1) - x) / ux;
-                        else if (ux < -1e-6f) tx = (static_cast<float>(cx) - x) / ux;
-
-                        float ty = 1e30f;
-                        if (uy > 1e-6f)       ty = (static_cast<float>(cy + 1) - y) / uy;
-                        else if (uy < -1e-6f) ty = (static_cast<float>(cy) - y) / uy;
-
-                        float const dt   = std::clamp(std::min(tx, ty), 0.f, 1.42f);
-                        float const wSeg = std::max(dt, 1e-4f) * kernel[static_cast<std::size_t>(k)];
-                        acc += noiseBuf[static_cast<std::size_t>(cy) * w + static_cast<std::size_t>(cx)] * wSeg;
-                        weightSum += wSeg;
-
-                        int nextCx = cx;
-                        int nextCy = cy;
-                        constexpr float kBoundaryTol = 1e-6f;
-                        if (tx <= ty + kBoundaryTol) {
-                            nextCx += (ux >= 0.f) ? 1 : -1;
-                        }
-                        if (ty <= tx + kBoundaryTol) {
-                            nextCy += (uy >= 0.f) ? 1 : -1;
-                        }
-
-                        if (nextCx < 0 || nextCx >= iw || nextCy < 0 || nextCy >= ih) break;
-                        if (nextCx == prevCx && nextCy == prevCy) break;
-
-                        x = std::clamp(x + ux * dt, static_cast<float>(nextCx), static_cast<float>(nextCx + 1));
-                        y = std::clamp(y + uy * dt, static_cast<float>(nextCy), static_cast<float>(nextCy + 1));
-                        prevCx = cx;
-                        prevCy = cy;
-                        cx     = nextCx;
-                        cy     = nextCy;
+                        v /= len;
+                        float tx = std::abs(v.x) > 1e-6f ? ((v.x > 0.f ? std::floor(x) + 1.f : std::ceil(x) - 1.f) - x) / v.x : 1e30f;
+                        float ty = std::abs(v.y) > 1e-6f ? ((v.y > 0.f ? std::floor(y) + 1.f : std::ceil(y) - 1.f) - y) / v.y : 1e30f;
+                        float dt = std::min(tx, ty) + 1e-3f;
+                        x += v.x * dt;
+                        y += v.y * dt;
+                        int nx = static_cast<int>(std::floor(x));
+                        int ny = static_cast<int>(std::floor(y));
+                        if (nx < 0 || nx >= w || ny < 0 || ny >= h) break;
+                        float kw = kernel[static_cast<std::size_t>(k)];
+                        sum += static_cast<glm::vec3>(noise.At(static_cast<std::size_t>(nx), static_cast<std::size_t>(ny))) * kw;
+                        weightSum += kw;
                     }
                 }
-
-                output.At(static_cast<std::size_t>(i), static_cast<std::size_t>(j)) =
-                    (weightSum > 1e-7f) ? glm::clamp(acc / weightSum, glm::vec3(0.f), glm::vec3(1.f))
-                                        : noiseBuf[static_cast<std::size_t>(j) * w + static_cast<std::size_t>(i)];
+                output.At(static_cast<std::size_t>(i), static_cast<std::size_t>(j)) = glm::clamp(sum / weightSum, 0.f, 1.f);
             }
         }
     }
-}; // namespace VCX::Labs::Visualization
+};
